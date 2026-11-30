@@ -44,9 +44,7 @@
 
     if (!response.ok) {
       throw new Error(
-        `${endpoint} HTTP ${response.status}: ${
-          data.mensagem || 'Erro na comunicação com o servidor.'
-        }`
+        data.mensagem || `${endpoint} HTTP ${response.status}: Erro na comunicação com o servidor.`
       );
     }
 
@@ -192,6 +190,45 @@
     });
   }
 
+  function panicCardHtml() {
+    return `
+      <section id="card-emergencia-panico" style="background:#fff5f5;border:2px solid #dc2626;border-radius:14px;padding:20px;margin-bottom:24px;box-shadow:0 6px 18px rgba(220,38,38,0.12);">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;">
+          <div style="flex:1 1 280px;">
+            <span style="display:inline-block;background:#dc2626;color:#fff;font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;letter-spacing:0.5px;margin-bottom:6px;">
+              EMERGÊNCIA MÉDICA · SAQUAREMA
+            </span>
+            <h2 style="margin:0 0 6px 0;color:#7f1d1d;font-size:1.25rem;">
+              Botão de Pânico — Acionamento Imediato
+            </h2>
+            <p style="margin:0;color:#450a0a;font-size:0.92rem;line-height:1.45;">
+              Verifica seu cadastro na rede municipal de Saquarema e aciona a ambulância e o hospital de emergência automaticamente.
+            </p>
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:stretch;gap:8px;min-width:240px;">
+            <input
+              type="text"
+              id="panico-cpf-input"
+              value="${esc(user?.cpf || '')}"
+              placeholder="Confirme seu CPF (11 dígitos)"
+              inputmode="numeric"
+              maxlength="14"
+              style="padding:10px 12px;border:1px solid #fca5a5;border-radius:8px;font-size:0.95rem;background:#fff;"
+            />
+            <button
+              type="button"
+              id="btn-panico-emergencia"
+              style="background:#dc2626;color:#ffffff;border:none;border-radius:10px;padding:14px 20px;font-size:1rem;font-weight:800;cursor:pointer;box-shadow:0 4px 12px rgba(220,38,38,0.35);transition:background 0.2s;"
+            >
+              🚨 ACIONAR EMERGÊNCIA
+            </button>
+          </div>
+        </div>
+        <div id="panico-resposta-servidor" style="display:none;margin-top:16px;padding:14px 16px;border-radius:10px;font-size:0.95rem;line-height:1.5;"></div>
+      </section>
+    `;
+  }
+
   async function patientHome() {
     const [metrics, appointments, encounters] = await Promise.all([api('/metricas'), api('/agendamentos'), api('/atendimentos')]);
     const last = metrics[0];
@@ -200,7 +237,7 @@
     const highlight = last
       ? `<div class="risk"><h2>Última aferição registrada: ${esc(last.pressao || '—')}</h2><p>${date(last.registrado_em, true)} · ${esc(last.batimento || '—')} bpm · Você informou: ${esc(last.status || '—')}. O sistema não interpreta nem diagnostica seus resultados.</p><button class="btn" data-go="metrics">Ver aferições</button></div>`
       : `<div class="risk"><h2>Comece seu acompanhamento</h2><p>Registre uma aferição para organizar seu histórico. Em caso de sintomas graves, procure atendimento de urgência.</p><button class="btn" data-go="metrics">Registrar aferição</button></div>`;
-    return `${intro}${highlight}<div class="grid stat-grid">${statCard('♥', 'Última pressão', last?.pressao || '—', last ? date(last.registrado_em) : 'Registre sua primeira aferição')}${statCard('↗', 'Frequência cardíaca', last?.batimento ? `${last.batimento} bpm` : '—', 'Informada na última aferição')}${statCard('▣', 'Consultas em andamento', pending, 'Solicitações ligadas à sua conta')}${statCard('＋', 'Aferições registradas', metrics.length, 'Histórico pessoal')}</div><div class="grid content-grid"><section><div class="panel"><div class="panel-head"><h2>Aferições recentes</h2><button class="btn secondary small" data-go="metrics">Ver histórico</button></div>${metricTable(metrics.slice(0, 5))}</div><div class="panel"><div class="panel-head"><h2>Minhas consultas</h2><button class="btn secondary small" data-go="appointments">Solicitar horário</button></div>${appointmentTable(appointments.slice(0, 4), 'patient')}</div></section><aside><div class="panel"><h2>Informação importante</h2><div class="notice-list">Os registros servem para acompanhamento e devem ser discutidos com a equipe de saúde. O PulseVida não realiza diagnóstico nem substitui atendimento médico.</div><p class="help">Se tiver dor no peito, falta de ar intensa, desmaio ou sintomas graves, procure um serviço de emergência.</p></div><div class="panel"><h2>Atendimentos recentes</h2>${encounters.length ? `<div class="stack">${encounters.slice(0, 3).map(item => `<article class="record-card"><h3>${date(item.criado_em)} · ${esc(item.profissional || 'Equipe de saúde')}</h3><div class="record-meta">${item.pressao ? `Pressão registrada: ${esc(item.pressao)}` : 'Acompanhamento'}</div><p>${esc(item.observacoes || 'Sem observações adicionais.')}</p></article>`).join('')}</div>` : '<div class="empty">Seus atendimentos aparecerão aqui.</div>'}</div></aside></div>`;
+    return `${intro}${panicCardHtml()}${highlight}<div class="grid stat-grid">${statCard('♥', 'Última pressão', last?.pressao || '—', last ? date(last.registrado_em) : 'Registre sua primeira aferição')}${statCard('↗', 'Frequência cardíaca', last?.batimento ? `${last.batimento} bpm` : '—', 'Informada na última aferição')}${statCard('▣', 'Consultas em andamento', pending, 'Solicitações ligadas à sua conta')}${statCard('＋', 'Aferições registradas', metrics.length, 'Histórico pessoal')}</div><div class="grid content-grid"><section><div class="panel"><div class="panel-head"><h2>Aferições recentes</h2><button class="btn secondary small" data-go="metrics">Ver histórico</button></div>${metricTable(metrics.slice(0, 5))}</div><div class="panel"><div class="panel-head"><h2>Minhas consultas</h2><button class="btn secondary small" data-go="appointments">Solicitar horário</button></div>${appointmentTable(appointments.slice(0, 4), 'patient')}</div></section><aside><div class="panel"><h2>Informação importante</h2><div class="notice-list">Os registros servem para acompanhamento e devem ser discutidos com a equipe de saúde. O PulseVida não realiza diagnóstico nem substitui atendimento médico.</div><p class="help">Se tiver dor no peito, falta de ar intensa, desmaio ou sintomas graves, procure um serviço de emergência.</p></div><div class="panel"><h2>Atendimentos recentes</h2>${encounters.length ? `<div class="stack">${encounters.slice(0, 3).map(item => `<article class="record-card"><h3>${date(item.criado_em)} · ${esc(item.profissional || 'Equipe de saúde')}</h3><div class="record-meta">${item.pressao ? `Pressão registrada: ${esc(item.pressao)}` : 'Acompanhamento'}</div><p>${esc(item.observacoes || 'Sem observações adicionais.')}</p></article>`).join('')}</div>` : '<div class="empty">Seus atendimentos aparecerão aqui.</div>'}</div></aside></div>`;
   }
 
   async function metricsView(staff = false) {
@@ -253,8 +290,83 @@
     return `${heading('MELHORIA CONTÍNUA', 'Feedbacks do projeto', 'Opiniões registradas na pesquisa de satisfação.')}${rows.length ? `<div class="stack">${rows.map(item => `<article class="panel"><div class="panel-head"><h2>${esc(item.nome || 'Anônimo')}</h2><span class="record-meta">${date(item.criado_em, true)}</span></div><h3>Pontos positivos</h3><p>${esc(item.positivo)}</p><h3>Dificuldades</h3><p>${esc(item.negativo)}</p>${item.sugestoes ? `<h3>Sugestões</h3><p>${esc(item.sugestoes)}</p>` : ''}</article>`).join('')}</div>` : '<section class="panel empty">Ainda não há feedbacks registrados. <a href="/feedback">Abrir a pesquisa pública</a></section>'}`;
   }
 
+  function bindPanicButton(content) {
+    const btnPanico = content.querySelector('#btn-panico-emergencia');
+    const inputCpf = content.querySelector('#panico-cpf-input');
+    const boxResposta = content.querySelector('#panico-resposta-servidor');
+    if (!btnPanico) return;
+
+    const obterLocalizacao = () =>
+      new Promise(resolve => {
+        if (!navigator.geolocation) return resolve({ latitude: null, longitude: null });
+        navigator.geolocation.getCurrentPosition(
+          pos => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
+          () => resolve({ latitude: null, longitude: null }),
+          { enableHighAccuracy: true, timeout: 4000 }
+        );
+      });
+
+    btnPanico.addEventListener('click', async () => {
+      const confirmar = window.confirm(
+        'ATENÇÃO: Você está prestes a acionar o Botão de Pânico de Emergência de Saquarema.\n\nDeseja confirmar o envio agora?'
+      );
+      if (!confirmar) return;
+
+      btnPanico.disabled = true;
+      const textoOriginal = btnPanico.textContent;
+      btnPanico.textContent = '⏳ Localizando e conectando...';
+
+      try {
+        const coords = await obterLocalizacao();
+        const dados = await api('/emergencia/panico', {
+          method: 'POST',
+          body: {
+            cpf: inputCpf ? inputCpf.value.trim() : '',
+            latitude: coords.latitude,
+            longitude: coords.longitude
+          }
+        });
+
+        boxResposta.style.display = 'block';
+        if (dados.cadastrado) {
+          boxResposta.style.background = '#ecfdf5';
+          boxResposta.style.border = '2px solid #059669';
+          boxResposta.style.color = '#064e3b';
+          boxResposta.innerHTML = `
+            <strong>✅ ${esc(dados.mensagem)}</strong><br>
+            <span><strong>Unidade acionada:</strong> ${esc(dados.unidade)}</span><br>
+            <span><strong>UBS de referência:</strong> ${esc(dados.ubsReferencia || 'Rede Municipal')}</span><br>
+            <span><strong>Protocolo do chamado:</strong> #${Number(dados.chamadoId)} (${esc(dados.status)})</span>
+          `;
+          flash('Ambulância e emergência acionadas com sucesso!');
+        } else {
+          boxResposta.style.background = '#fffbeb';
+          boxResposta.style.border = '2px solid #d97706';
+          boxResposta.style.color = '#78350f';
+          boxResposta.innerHTML = `
+            <strong>⚠️ ${esc(dados.mensagem)}</strong><br>
+            <span><strong>Protocolo de triagem:</strong> #${Number(dados.chamadoId)} · Emergência Nacional: <strong>${esc(dados.emergenciaNacional || '192')}</strong></span>
+          `;
+          flash('CPF não localizado na rede municipal de Saquarema.', true);
+        }
+      } catch (erro) {
+        boxResposta.style.display = 'block';
+        boxResposta.style.background = '#fef2f2';
+        boxResposta.style.border = '1px solid #ef4444';
+        boxResposta.style.color = '#991b1b';
+        boxResposta.innerHTML = `<strong>Aviso:</strong> ${esc(erro.message)}`;
+        flash(erro.message, true);
+      } finally {
+        btnPanico.disabled = false;
+        btnPanico.textContent = textoOriginal;
+      }
+    });
+  }
+
   function bindForms() {
     const content = document.getElementById('content');
+    bindPanicButton(content);
+
     const metricForm = content.querySelector('#metricForm');
     if (metricForm) metricForm.addEventListener('submit', async event => {
       event.preventDefault();

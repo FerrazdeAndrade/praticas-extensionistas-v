@@ -18,6 +18,7 @@ const UNIDADES = [
 ];
 const PERFIS = new Set(['paciente', 'medico', 'administrador']);
 const STATUS_AGENDAMENTO = new Set(['Solicitado', 'Confirmado', 'Em atendimento', 'Atendido', 'Cancelado']);
+const STATUS_AMBULANCIA = new Set(['PENDENTE_TRIAGEM', 'AMBULANCIA_ACIONADA', 'EM_DESLOCAMENTO', 'CONCLUIDO']);
 const scryptOptions = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 
 function poolOptionsFromUrl(raw) {
@@ -115,6 +116,7 @@ async function bootstrapAdmin() {
 
 function fail(res, status, mensagem) { return res.status(status).json({ mensagem }); }
 function clean(value, max = 500) { return String(value ?? '').trim().slice(0, max); }
+function normalizeCpf(value) { return String(value ?? '').replace(/[^0-9]/g, '').slice(0, 11); }
 function validEmail(value) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && value.length <= 254; }
 function isCalendarDate(value) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
@@ -144,7 +146,7 @@ app.set('trust proxy', 1);
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
   res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'");
   res.setHeader('Cache-Control', 'no-store');
   next();
@@ -290,6 +292,101 @@ app.post('/api/metricas', authenticate, roles('paciente'), async (req, res, next
     const observacoes = clean(req.body?.observacoes, 500);
     const [result] = await pool.execute('INSERT INTO metricas_usuario (usuario_id, status, sistolica, diastolica, batimento, observacoes) VALUES (?, ?, ?, ?, ?, NULLIF(?, \'\'))', [req.user.id, status, systolic, diastolic, heartRate, observacoes]);
     res.status(201).json({ sucesso: true, id: Number(result.insertId) });
+  } catch (error) { next(error); }
+});
+
+// =========================================================================
+// BOTÃO DE PÂNICO & REDE DE EMERGÊNCIA MUNICIPAL DE SAQUAREMA
+// =========================================================================
+app.post('/api/emergencia/panico', authenticate, roles('paciente'), async (req, res, next) => {
+  try {
+    const cpfInformado = normalizeCpf(req.body?.cpf || req.user.cpf);
+    const rawLat = req.body?.latitude;
+    const rawLng = req.body?.longitude;
+    const latitude = rawLat !== undefined && rawLat !== null && rawLat !== '' && Number.isFinite(Number(rawLat)) ? Number(rawLat) : null;
+    const longitude = rawLng !== undefined && rawLng !== null && rawLng !== '' && Number.isFinite(Number(rawLng)) ? Number(rawLng) : null;
+
+    if (cpfInformado.length !== 11) {
+      return fail(res, 400, 'Informe um CPF válido (11 dígitos) ou atualize seu CPF no perfil para acionar o botão de pânico.');
+    }
+
+    // Verifica se o cidadão possui cadastro ativo na rede municipal de Saquarema (com ou sem pontuação)
+    const [municipe] = await pool.execute(
+      `SELECT nome_completo, bairro, ubs_referencia
+       FROM rede_municipal_saquarema
+       WHERE REPLACE(REPLACE(cpf, '.', ''), '-', '') = ? AND ativo = 1
+       LIMIT 1`,
+      [cpfInformado]
+    );
+
+    if (municipe.length > 0) {
+      const unidadeEmergencia = 'Hospital Municipal Nossa Senhora de Nazareth (Verde Vale) / UPA Saquarema';
+      const msgServidor = `Cadastro municipal confirmado em Saquarema (${municipe[0].bairro}). Direcionado para atendimento de emergência e ambulância acionada.`;
+
+      const [resultado] = await pool.execute(
+        `INSERT INTO chamados_emergencia
+         (usuario_id, cadastrado_municipio, unidade_destino, latitude, longitude, status_ambulancia, observacao_servidor)
+         VALUES (?, 1, ?, ?, ?, 'AMBULANCIA_ACIONADA', ?)`,
+        [req.user.id, unidadeEmergencia, latitude, longitude, msgServidor]
+      );
+
+      return res.status(201).json({
+        sucesso: true,
+        cadastrado: true,
+        chamadoId: Number(resultado.insertId),
+        status: 'AMBULANCIA_ACIONADA',
+        unidade: unidadeEmergencia,
+        ubsReferencia: municipe[0].ubs_referencia,
+        mensagem: msgServidor
+      });
+    }
+
+    // Caso o CPF não conste na base municipal de Saquarema
+    const msgNaoCadastrado = 'CPF não localizado na rede municipal de Saquarema. Encaminhado para triagem avulsa — ligue 192 (SAMU) se precisar de socorro imediato.';
+    const [resultado] = await pool.execute(
+      `INSERT INTO chamados_emergencia
+       (usuario_id, cadastrado_municipio, unidade_destino, latitude, longitude, status_ambulancia, observacao_servidor)
+       VALUES (?, 0, 'Central de Regulação (Triagem Avulsa)', ?, ?, 'PENDENTE_TRIAGEM', ?)`,
+      [req.user.id, latitude, longitude, msgNaoCadastrado]
+    );
+
+    return res.status(200).json({
+      sucesso: true,
+      cadastrado: false,
+      chamadoId: Number(resultado.insertId),
+      status: 'PENDENTE_TRIAGEM',
+      mensagem: msgNaoCadastrado,
+      emergenciaNacional: '192'
+    });
+  } catch (error) { next(error); }
+});
+
+// Listagem dos chamados de pânico para médicos e administradores
+app.get('/api/emergencia/chamados', authenticate, roles('medico', 'administrador'), async (_req, res, next) => {
+  try {
+    const [rows] = await pool.execute(
+      `SELECT c.id, c.usuario_id, u.nome AS nome_paciente, u.cpf,
+              c.cadastrado_municipio, c.unidade_destino, c.latitude, c.longitude,
+              c.status_ambulancia, c.observacao_servidor,
+              DATE_FORMAT(c.criado_em, '%d/%m/%Y %H:%i') AS criado_em
+       FROM chamados_emergencia c
+       INNER JOIN usuarios u ON u.id = c.usuario_id
+       ORDER BY c.criado_em DESC
+       LIMIT 200`
+    );
+    res.json({ chamados: rows });
+  } catch (error) { next(error); }
+});
+
+// Atualização do status da ambulância pelo hospital / administração
+app.patch('/api/emergencia/chamados/:id/status', authenticate, roles('medico', 'administrador'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const status = clean(req.body?.status_ambulancia, 30);
+    if (!id || !STATUS_AMBULANCIA.has(status)) return fail(res, 400, 'Status da ambulância inválido.');
+    const [result] = await pool.execute('UPDATE chamados_emergencia SET status_ambulancia = ? WHERE id = ?', [status, id]);
+    if (!result.affectedRows) return fail(res, 404, 'Chamado de emergência não encontrado.');
+    res.json({ sucesso: true, status_ambulancia: status });
   } catch (error) { next(error); }
 });
 
