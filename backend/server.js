@@ -117,6 +117,7 @@ async function bootstrapAdmin() {
 function fail(res, status, mensagem) { return res.status(status).json({ mensagem }); }
 function clean(value, max = 500) { return String(value ?? '').trim().slice(0, max); }
 function normalizeCpf(value) { return String(value ?? '').replace(/[^0-9]/g, '').slice(0, 11); }
+function normalizeSus(value) { return String(value ?? '').replace(/[^0-9]/g, '').slice(0, 15); }
 function validEmail(value) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && value.length <= 254; }
 function isCalendarDate(value) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
@@ -139,6 +140,22 @@ function isDuplicate(error) { return error && error.code === 'ER_DUP_ENTRY'; }
 function roles(...allowed) {
   return (req, res, next) => PERFIS.has(req.user?.tipo) && allowed.includes(req.user.tipo)
     ? next() : fail(res, 403, 'Seu perfil não tem permissão para esta ação.');
+}
+
+async function sincronizarRedeMunicipal({ nome, cpf, sus }) {
+  const cpfLimpo = normalizeCpf(cpf);
+  if (cpfLimpo.length !== 11) return;
+  const cnsLimpo = normalizeSus(sus) || null;
+  const nomeLimpo = clean(nome, 150) || 'Munícipe Saquarema';
+  await pool.execute(
+    `INSERT INTO rede_municipal_saquarema (cpf, cns, nome_completo, bairro, ubs_referencia, ativo)
+     VALUES (?, ?, ?, 'Saquarema', 'ESF Saquarema', 1)
+     ON DUPLICATE KEY UPDATE
+       nome_completo = VALUES(nome_completo),
+       cns = COALESCE(VALUES(cns), cns),
+       ativo = 1`,
+    [cpfLimpo, cnsLimpo, nomeLimpo]
+  );
 }
 
 app.disable('x-powered-by');
@@ -225,15 +242,18 @@ app.post('/api/usuarios', async (req, res, next) => {
     const usuario = clean(req.body?.usuario, 48).toLowerCase();
     const email = clean(req.body?.email, 254).toLowerCase();
     const senha = String(req.body?.senha || '');
+    const cpf = normalizeCpf(req.body?.cpf) || null;
+    const sus = normalizeSus(req.body?.sus) || null;
     if (nome.length < 2) return fail(res, 400, 'Informe seu nome completo.');
     if (!validUsername(usuario)) return fail(res, 400, 'O usuário deve ter de 3 a 48 caracteres.');
     if (!validEmail(email)) return fail(res, 400, 'Informe um e-mail válido.');
     if (senha.length < 10 || senha.length > 128) return fail(res, 400, 'A senha deve ter no mínimo 10 caracteres.');
     const senhaHash = await hashPassword(senha);
     const [result] = await pool.execute(
-      "INSERT INTO usuarios (nome, usuario, email, senha_hash, tipo) VALUES (?, ?, ?, ?, 'paciente')",
-      [nome, usuario, email, senhaHash]
+      "INSERT INTO usuarios (nome, usuario, email, cpf, sus, senha_hash, tipo) VALUES (?, ?, ?, ?, ?, ?, 'paciente')",
+      [nome, usuario, email, cpf, sus, senhaHash]
     );
+    await sincronizarRedeMunicipal({ nome, cpf, sus });
     res.status(201).json({ sucesso: true, id: Number(result.insertId), mensagem: 'Conta criada com sucesso.' });
   } catch (error) {
     if (isDuplicate(error)) return fail(res, 409, 'Este usuário ou e-mail já está cadastrado.');
@@ -246,11 +266,15 @@ app.patch('/api/me', authenticate, roles('paciente'), async (req, res, next) => 
   try {
     const nome = clean(req.body?.nome, 120);
     const email = clean(req.body?.email, 254).toLowerCase();
-    const cpf = clean(req.body?.cpf, 20).replace(/[^0-9.-]/g, '');
-    const sus = clean(req.body?.sus, 30).replace(/[^0-9]/g, '');
+    const cpf = normalizeCpf(req.body?.cpf) || null;
+    const sus = normalizeSus(req.body?.sus) || null;
     if (nome.length < 2) return fail(res, 400, 'Informe seu nome completo.');
     if (!validEmail(email)) return fail(res, 400, 'Informe um e-mail válido.');
-    await pool.execute('UPDATE usuarios SET nome = ?, email = ?, cpf = NULLIF(?, \'\'), sus = NULLIF(?, \'\') WHERE id = ?', [nome, email, cpf, sus, req.user.id]);
+    await pool.execute(
+      'UPDATE usuarios SET nome = ?, email = ?, cpf = ?, sus = ? WHERE id = ?',
+      [nome, email, cpf, sus, req.user.id]
+    );
+    await sincronizarRedeMunicipal({ nome, cpf, sus });
     const [rows] = await pool.execute('SELECT * FROM usuarios WHERE id = ?', [req.user.id]);
     res.json(safeUser(rows[0], { includeSensitive: true }));
   } catch (error) {
@@ -300,28 +324,46 @@ app.post('/api/metricas', authenticate, roles('paciente'), async (req, res, next
 // =========================================================================
 app.post('/api/emergencia/panico', authenticate, roles('paciente'), async (req, res, next) => {
   try {
-    const cpfInformado = normalizeCpf(req.body?.cpf || req.user.cpf);
+    const cpfInformado = normalizeCpf(req.body?.cpf);
     const rawLat = req.body?.latitude;
     const rawLng = req.body?.longitude;
     const latitude = rawLat !== undefined && rawLat !== null && rawLat !== '' && Number.isFinite(Number(rawLat)) ? Number(rawLat) : null;
     const longitude = rawLng !== undefined && rawLng !== null && rawLng !== '' && Number.isFinite(Number(rawLng)) ? Number(rawLng) : null;
 
     if (cpfInformado.length !== 11) {
-      return fail(res, 400, 'Informe um CPF válido (11 dígitos) ou atualize seu CPF no perfil para acionar o botão de pânico.');
+      return fail(res, 400, 'Informe o CPF com 11 dígitos.');
     }
 
-    // Verifica se o cidadão possui cadastro ativo na rede municipal de Saquarema (com ou sem pontuação)
+    // Busca no exato momento se o CPF está ativo na rede municipal de Saquarema
     const [municipe] = await pool.execute(
       `SELECT nome_completo, bairro, ubs_referencia
        FROM rede_municipal_saquarema
-       WHERE REPLACE(REPLACE(cpf, '.', ''), '-', '') = ? AND ativo = 1
+       WHERE REPLACE(REPLACE(REPLACE(cpf, '.', ''), '-', ''), ' ', '') = ? AND ativo = 1
        LIMIT 1`,
       [cpfInformado]
     );
 
-    if (municipe.length > 0) {
+    // Se ainda não estava sincronizado na tabela municipal, verifica se já está cadastrado em usuarios
+    let usuarioCadastrado = [];
+    if (!municipe.length) {
+      const [rowsUser] = await pool.execute(
+        `SELECT nome, cpf, sus
+         FROM usuarios
+         WHERE REPLACE(REPLACE(REPLACE(COALESCE(cpf, ''), '.', ''), '-', ''), ' ', '') = ? AND ativo = 1
+         LIMIT 1`,
+        [cpfInformado]
+      );
+      usuarioCadastrado = rowsUser;
+      if (usuarioCadastrado.length > 0) {
+        await sincronizarRedeMunicipal(usuarioCadastrado[0]);
+      }
+    }
+
+    if (municipe.length > 0 || usuarioCadastrado.length > 0) {
+      const bairroInfo = municipe[0]?.bairro ? ` (${municipe[0].bairro})` : ' (Saquarema)';
+      const ubsRef = municipe[0]?.ubs_referencia || 'ESF Saquarema';
       const unidadeEmergencia = 'Hospital Municipal Nossa Senhora de Nazareth (Verde Vale) / UPA Saquarema';
-      const msgServidor = `Cadastro municipal confirmado em Saquarema (${municipe[0].bairro}). Direcionado para atendimento de emergência e ambulância acionada.`;
+      const msgServidor = `CPF ${cpfInformado} cadastrado no sistema${bairroInfo}. Chamado registrado e ambulância acionada.`;
 
       const [resultado] = await pool.execute(
         `INSERT INTO chamados_emergencia
@@ -333,28 +375,32 @@ app.post('/api/emergencia/panico', authenticate, roles('paciente'), async (req, 
       return res.status(201).json({
         sucesso: true,
         cadastrado: true,
+        cpf: cpfInformado,
         chamadoId: Number(resultado.insertId),
         status: 'AMBULANCIA_ACIONADA',
         unidade: unidadeEmergencia,
-        ubsReferencia: municipe[0].ubs_referencia,
+        ubsReferencia: ubsRef,
         mensagem: msgServidor
       });
     }
 
-    // Caso o CPF não conste na base municipal de Saquarema
-    const msgNaoCadastrado = 'CPF não localizado na rede municipal de Saquarema. Encaminhado para triagem avulsa — ligue 192 (SAMU) se precisar de socorro imediato.';
+    // CPF não encontrado no banco: remaneja automaticamente para a TRIAGEM
+    const unidadeTriagem = 'Triagem / Central de Regulação — Saquarema';
+    const msgNaoCadastrado = `CPF ${cpfInformado} não encontrado no cadastro do sistema. Chamado registrado e remanejado para TRIAGEM (em caso de risco imediato, ligue 192).`;
     const [resultado] = await pool.execute(
       `INSERT INTO chamados_emergencia
        (usuario_id, cadastrado_municipio, unidade_destino, latitude, longitude, status_ambulancia, observacao_servidor)
-       VALUES (?, 0, 'Central de Regulação (Triagem Avulsa)', ?, ?, 'PENDENTE_TRIAGEM', ?)`,
-      [req.user.id, latitude, longitude, msgNaoCadastrado]
+       VALUES (?, 0, ?, ?, ?, 'PENDENTE_TRIAGEM', ?)`,
+      [req.user.id, unidadeTriagem, latitude, longitude, msgNaoCadastrado]
     );
 
-    return res.status(200).json({
+    return res.status(201).json({
       sucesso: true,
       cadastrado: false,
+      cpf: cpfInformado,
       chamadoId: Number(resultado.insertId),
       status: 'PENDENTE_TRIAGEM',
+      unidade: unidadeTriagem,
       mensagem: msgNaoCadastrado,
       emergenciaNacional: '192'
     });
@@ -378,7 +424,7 @@ app.get('/api/emergencia/chamados', authenticate, roles('medico', 'administrador
   } catch (error) { next(error); }
 });
 
-// Atualização do status da ambulância pelo hospital / administração
+// Atualização do status da ambulância / triagem pelo hospital ou administração
 app.patch('/api/emergencia/chamados/:id/status', authenticate, roles('medico', 'administrador'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
@@ -533,7 +579,6 @@ app.post('/api/usuarios/equipe', authenticate, roles('administrador'), async (re
   }
 });
 
-// Listar todos os usuários (área administrativa)
 app.get('/api/admin/usuarios', authenticate, roles('administrador'), async (_req, res, next) => {
   try {
     const [rows] = await pool.query(`
@@ -546,7 +591,6 @@ app.get('/api/admin/usuarios', authenticate, roles('administrador'), async (_req
   } catch (error) { next(error); }
 });
 
-// Atualizar perfil, especialidade, CRM ou status ativo de um usuário
 app.patch('/api/admin/usuarios/:id', authenticate, roles('administrador'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
@@ -577,7 +621,6 @@ app.patch('/api/admin/usuarios/:id', authenticate, roles('administrador'), async
   } catch (error) { next(error); }
 });
 
-// Listar pesquisas de satisfação (área administrativa)
 app.get('/api/admin/pesquisas', authenticate, roles('administrador'), async (_req, res, next) => {
   try {
     const [rows] = await pool.query(`
@@ -671,7 +714,6 @@ app.get('/portal/medico', (_req, res) => {
   });
 });
 app.get('/portal/profissional', (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'portal_medico.html')));
-// Servir a página HTML da área administrativa (com fallback para portal.html se portal_admin.html ainda não existir)
 app.get('/portal/administracao', (_req, res) => {
   const adminHtml = path.join(PUBLIC_DIR, 'portal_admin.html');
   const fallbackHtml = path.join(PUBLIC_DIR, 'portal.html');

@@ -68,7 +68,10 @@
   function statusBadge(value) {
     const text = String(value || 'Registrado');
     const lower = text.toLowerCase();
-    const cls = lower.includes('cancel') || lower.includes('mal-estar') ? 'critical' : lower.includes('solicit') || lower.includes('aten') || lower.includes('atendimento') ? 'warn' : lower.includes('confirm') || lower.includes('atendido') || lower.includes('estável') ? '' : 'neutral';
+    const cls = lower.includes('cancel') || lower.includes('mal-estar') || lower.includes('pendente_triagem') ? 'critical'
+      : lower.includes('solicit') || lower.includes('aten') || lower.includes('atendimento') || lower.includes('triagem') ? 'warn'
+      : lower.includes('confirm') || lower.includes('atendido') || lower.includes('estável') || lower.includes('ambulancia_acionada') ? ''
+      : 'neutral';
     return `<span class="badge ${cls}">${esc(text)}</span>`;
   }
   function flash(message, error = false) {
@@ -104,6 +107,10 @@
       const searchable = `${item.paciente || ''} ${item.especialidade || ''} ${item.hospital || ''} ${item.status || ''}`.toLowerCase();
       return `<tr data-row-search="${esc(searchable)}">${staff ? `<td><strong>${esc(item.paciente || 'Paciente')}</strong><div class="record-meta">${esc(item.medico || '')}</div></td>` : ''}<td>${date(item.data)}<div class="record-meta">${esc(item.horario || '—')}</div></td><td>${esc(item.hospital || '—')}</td><td>${esc(item.especialidade || '—')}</td>${mode === 'staff' ? `<td>${esc(item.email_paciente || '—')}</td>` : ''}<td>${statusBadge(item.status)}</td>${mode !== 'readonly' ? `<td>${actions}</td>` : ''}</tr>`;
     }).join('')}</tbody></table></div>`;
+  }
+  function emergencyTable(chamados = []) {
+    if (!chamados.length) return '<div class="empty">Nenhum chamado de emergência registrado.</div>';
+    return `<div class="table-wrap"><table><thead><tr><th>Protocolo</th><th>Paciente / CPF</th><th>Rede Municipal</th><th>Destino</th><th>Status</th><th>Data / hora</th></tr></thead><tbody>${chamados.map(item => `<tr><td><strong>#${Number(item.id)}</strong></td><td><strong>${esc(item.nome_paciente || 'Paciente')}</strong><div class="record-meta">CPF: ${esc(item.cpf || '—')}</div></td><td>${item.cadastrado_municipio ? '<span class="badge">Cadastrado (Ambulância)</span>' : '<span class="badge warn">Não cadastrado (Triagem)</span>'}</td><td>${esc(item.unidade_destino || '—')}</td><td>${statusBadge(item.status_ambulancia)}</td><td>${esc(item.criado_em || '—')}</td></tr>`).join('')}</tbody></table></div>`;
   }
   function staffRowActions(item) {
     const active = Boolean(item.ativo);
@@ -202,7 +209,7 @@
               Botão de Pânico — Acionamento Imediato
             </h2>
             <p style="margin:0;color:#450a0a;font-size:0.92rem;line-height:1.45;">
-              Verifica seu cadastro na rede municipal de Saquarema e aciona a ambulância e o hospital de emergência automaticamente.
+              Informe o CPF (11 dígitos): se já estiver cadastrado na rede municipal de Saquarema, registra e aciona a ambulância na hora; se não estiver, remaneja para a triagem.
             </p>
           </div>
           <div style="display:flex;flex-direction:column;align-items:stretch;gap:8px;min-width:240px;">
@@ -210,7 +217,7 @@
               type="text"
               id="panico-cpf-input"
               value="${esc(user?.cpf || '')}"
-              placeholder="Confirme seu CPF (11 dígitos)"
+              placeholder="Informe o CPF (11 dígitos)"
               inputmode="numeric"
               maxlength="14"
               style="padding:10px 12px;border:1px solid #fca5a5;border-radius:8px;font-size:0.95rem;background:#fff;"
@@ -262,17 +269,27 @@
   }
 
   async function careView() {
-    const [appointments, encounters] = await Promise.all([api('/agendamentos'), api('/atendimentos')]);
+    const [appointments, encounters, emergencyData] = await Promise.all([
+      api('/agendamentos'),
+      api('/atendimentos'),
+      api('/emergencia/chamados').catch(() => ({ chamados: [] }))
+    ]);
     const active = appointments.filter(item => !['Atendido', 'Cancelado'].includes(item.status));
-    return `${heading('EQUIPE DE SAÚDE', 'Fila de atendimento', 'Revise os pedidos, confirme os horários e registre atendimentos vinculados ao agendamento.')}<section class="panel"><div class="panel-head"><h2>Solicitações e consultas</h2><button class="btn secondary small" data-reload>Atualizar</button></div><div class="toolbar"><input data-filter placeholder="Buscar por paciente, unidade ou especialidade" aria-label="Filtrar a fila"></div>${active.length ? appointmentTable(active, 'staff') : '<div class="empty">Não há solicitações em andamento.</div>'}</section><section class="panel"><div class="panel-head"><h2>Atendimentos registrados</h2><span class="badge">${encounters.length}</span></div>${encounters.length ? `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Data</th><th>Pressão informada</th><th>Observações</th></tr></thead><tbody>${encounters.map(item => `<tr><td>${esc(item.nome_paciente || 'Paciente')}</td><td>${date(item.criado_em)}</td><td>${esc(item.pressao || '—')}</td><td>${esc(item.observacoes || '—')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Nenhum atendimento registrado.</div>'}</section>`;
+    const chamados = emergencyData.chamados || [];
+    return `${heading('EQUIPE DE SAÚDE', 'Fila de atendimento', 'Revise os pedidos, confirme os horários e registre atendimentos vinculados ao agendamento.')}<section class="panel"><div class="panel-head"><h2>Chamados de emergência (Pânico / Triagem)</h2><span class="badge">${chamados.length}</span></div>${emergencyTable(chamados)}</section><section class="panel"><div class="panel-head"><h2>Solicitações e consultas</h2><button class="btn secondary small" data-reload>Atualizar</button></div><div class="toolbar"><input data-filter placeholder="Buscar por paciente, unidade ou especialidade" aria-label="Filtrar a fila"></div>${active.length ? appointmentTable(active, 'staff') : '<div class="empty">Não há solicitações em andamento.</div>'}</section><section class="panel"><div class="panel-head"><h2>Atendimentos registrados</h2><span class="badge">${encounters.length}</span></div>${encounters.length ? `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Data</th><th>Pressão informada</th><th>Observações</th></tr></thead><tbody>${encounters.map(item => `<tr><td>${esc(item.nome_paciente || 'Paciente')}</td><td>${date(item.criado_em)}</td><td>${esc(item.pressao || '—')}</td><td>${esc(item.observacoes || '—')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Nenhum atendimento registrado.</div>'}</section>`;
   }
 
   async function adminHome() {
-    const [users, appointments] = await Promise.all([api('/usuarios'), api('/agendamentos')]);
+    const [users, appointments, emergencyData] = await Promise.all([
+      api('/usuarios'),
+      api('/agendamentos'),
+      api('/emergencia/chamados').catch(() => ({ chamados: [] }))
+    ]);
     const patients = users.filter(item => item.tipo === 'paciente');
     const professionals = users.filter(item => item.tipo === 'medico');
     const pending = appointments.filter(item => item.status === 'Solicitado');
-    return `${heading('GESTÃO DA PLATAFORMA', 'Visão geral', 'Gerencie acessos e acompanhe solicitações de consulta. Os registros clínicos são acessados apenas nos fluxos assistenciais autorizados.')}<div class="grid stat-grid admin-grid">${statCard('♙', 'Contas ativas', users.filter(item => item.ativo).length, `${users.length} no total`)}${statCard('♥', 'Pacientes', patients.length, 'Contas cadastradas')}${statCard('✚', 'Profissionais de saúde', professionals.length, 'Acessos de equipe')}${statCard('▣', 'Solicitações pendentes', pending.length, `${appointments.length} agendamentos no total`)}</div><section class="panel"><div class="panel-head"><h2>Solicitações recentes</h2><button class="btn secondary small" data-go="appointments">Gerenciar agenda</button></div>${appointmentTable(appointments.slice(0, 6), 'admin')}</section><section class="panel"><div class="panel-head"><h2>Usuários recentes</h2><button class="btn secondary small" data-go="users">Gerenciar acessos</button></div>${users.length ? `<div class="table-wrap"><table><thead><tr><th>Nome</th><th>Usuário</th><th>Perfil</th><th>Acesso</th></tr></thead><tbody>${users.slice(0, 8).map(item => `<tr><td>${esc(item.nome)}</td><td>${esc(item.usuario)}</td><td>${statusBadge(roleLabels[item.tipo] || item.tipo)}</td><td>${item.ativo ? statusBadge('Ativo') : statusBadge('Desativado')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Nenhuma conta encontrada.</div>'}</section>`;
+    const chamados = emergencyData.chamados || [];
+    return `${heading('GESTÃO DA PLATAFORMA', 'Visão geral', 'Gerencie acessos e acompanhe solicitações de consulta. Os registros clínicos são acessados apenas nos fluxos assistenciais autorizados.')}<div class="grid stat-grid admin-grid">${statCard('♙', 'Contas ativas', users.filter(item => item.ativo).length, `${users.length} no total`)}${statCard('♥', 'Pacientes', patients.length, 'Contas cadastradas')}${statCard('✚', 'Profissionais de saúde', professionals.length, 'Acessos de equipe')}${statCard('▣', 'Solicitações pendentes', pending.length, `${appointments.length} agendamentos no total`)}</div><section class="panel"><div class="panel-head"><h2>Chamados de emergência recentes</h2><span class="badge">${chamados.length}</span></div>${emergencyTable(chamados.slice(0, 6))}</section><section class="panel"><div class="panel-head"><h2>Solicitações recentes</h2><button class="btn secondary small" data-go="appointments">Gerenciar agenda</button></div>${appointmentTable(appointments.slice(0, 6), 'admin')}</section><section class="panel"><div class="panel-head"><h2>Usuários recentes</h2><button class="btn secondary small" data-go="users">Gerenciar acessos</button></div>${users.length ? `<div class="table-wrap"><table><thead><tr><th>Nome</th><th>Usuário</th><th>Perfil</th><th>Acesso</th></tr></thead><tbody>${users.slice(0, 8).map(item => `<tr><td>${esc(item.nome)}</td><td>${esc(item.usuario)}</td><td>${statusBadge(roleLabels[item.tipo] || item.tipo)}</td><td>${item.ativo ? statusBadge('Ativo') : statusBadge('Desativado')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Nenhuma conta encontrada.</div>'}</section>`;
   }
 
   async function usersView() {
@@ -307,21 +324,32 @@
       });
 
     btnPanico.addEventListener('click', async () => {
+      const cpfDigitado = inputCpf ? inputCpf.value.replace(/\D/g, '').slice(0, 11) : '';
+      if (cpfDigitado.length !== 11) {
+        boxResposta.style.display = 'block';
+        boxResposta.style.background = '#fef2f2';
+        boxResposta.style.border = '1px solid #ef4444';
+        boxResposta.style.color = '#991b1b';
+        boxResposta.innerHTML = '<strong>Aviso:</strong> Informe o CPF com 11 dígitos antes de acionar o botão.';
+        flash('Informe o CPF com 11 dígitos.', true);
+        return;
+      }
+
       const confirmar = window.confirm(
-        'ATENÇÃO: Você está prestes a acionar o Botão de Pânico de Emergência de Saquarema.\n\nDeseja confirmar o envio agora?'
+        `ATENÇÃO: Verificar CPF ${cpfDigitado} na rede municipal de Saquarema e registrar emergência?\n\nDeseja confirmar o envio agora?`
       );
       if (!confirmar) return;
 
       btnPanico.disabled = true;
       const textoOriginal = btnPanico.textContent;
-      btnPanico.textContent = '⏳ Localizando e conectando...';
+      btnPanico.textContent = '⏳ Verificando rede municipal...';
 
       try {
         const coords = await obterLocalizacao();
         const dados = await api('/emergencia/panico', {
           method: 'POST',
           body: {
-            cpf: inputCpf ? inputCpf.value.trim() : '',
+            cpf: cpfInformadoOrDigitado(cpfDigitado),
             latitude: coords.latitude,
             longitude: coords.longitude
           }
@@ -334,20 +362,23 @@
           boxResposta.style.color = '#064e3b';
           boxResposta.innerHTML = `
             <strong>✅ ${esc(dados.mensagem)}</strong><br>
+            <span><strong>CPF:</strong> ${esc(dados.cpf || cpfDigitado)}</span><br>
             <span><strong>Unidade acionada:</strong> ${esc(dados.unidade)}</span><br>
             <span><strong>UBS de referência:</strong> ${esc(dados.ubsReferencia || 'Rede Municipal')}</span><br>
             <span><strong>Protocolo do chamado:</strong> #${Number(dados.chamadoId)} (${esc(dados.status)})</span>
           `;
-          flash('Ambulância e emergência acionadas com sucesso!');
+          flash('Cadastrado na rede municipal: ambulância acionada!');
         } else {
           boxResposta.style.background = '#fffbeb';
           boxResposta.style.border = '2px solid #d97706';
           boxResposta.style.color = '#78350f';
           boxResposta.innerHTML = `
             <strong>⚠️ ${esc(dados.mensagem)}</strong><br>
-            <span><strong>Protocolo de triagem:</strong> #${Number(dados.chamadoId)} · Emergência Nacional: <strong>${esc(dados.emergenciaNacional || '192')}</strong></span>
+            <span><strong>CPF:</strong> ${esc(dados.cpf || cpfDigitado)}</span><br>
+            <span><strong>Destino:</strong> ${esc(dados.unidade || 'Triagem')}</span><br>
+            <span><strong>Protocolo de triagem:</strong> #${Number(dados.chamadoId)} (${esc(dados.status)}) · Emergência Nacional: <strong>${esc(dados.emergenciaNacional || '192')}</strong></span>
           `;
-          flash('CPF não localizado na rede municipal de Saquarema.', true);
+          flash('Não cadastrado na rede municipal: remanejado para triagem.');
         }
       } catch (erro) {
         boxResposta.style.display = 'block';
@@ -361,6 +392,10 @@
         btnPanico.textContent = textoOriginal;
       }
     });
+  }
+
+  function cpfInformadoOrDigitado(cpf) {
+    return cpf;
   }
 
   function bindForms() {
