@@ -319,9 +319,6 @@ app.post('/api/metricas', authenticate, roles('paciente'), async (req, res, next
   } catch (error) { next(error); }
 });
 
-// =========================================================================
-// BOTÃO DE PÂNICO & REDE DE EMERGÊNCIA MUNICIPAL DE SAQUAREMA
-// =========================================================================
 app.post('/api/emergencia/panico', authenticate, roles('paciente'), async (req, res, next) => {
   try {
     const cpfInformado = normalizeCpf(req.body?.cpf);
@@ -334,7 +331,6 @@ app.post('/api/emergencia/panico', authenticate, roles('paciente'), async (req, 
       return fail(res, 400, 'Informe o CPF com 11 dígitos.');
     }
 
-    // Busca no exato momento se o CPF está ativo na rede municipal de Saquarema
     const [municipe] = await pool.execute(
       `SELECT nome_completo, bairro, ubs_referencia
        FROM rede_municipal_saquarema
@@ -343,7 +339,6 @@ app.post('/api/emergencia/panico', authenticate, roles('paciente'), async (req, 
       [cpfInformado]
     );
 
-    // Se ainda não estava sincronizado na tabela municipal, verifica se já está cadastrado em usuarios
     let usuarioCadastrado = [];
     if (!municipe.length) {
       const [rowsUser] = await pool.execute(
@@ -384,7 +379,6 @@ app.post('/api/emergencia/panico', authenticate, roles('paciente'), async (req, 
       });
     }
 
-    // CPF não encontrado no banco: remaneja automaticamente para a TRIAGEM
     const unidadeTriagem = 'Triagem / Central de Regulação — Saquarema';
     const msgNaoCadastrado = `CPF ${cpfInformado} não encontrado no cadastro do sistema. Chamado registrado e remanejado para TRIAGEM (em caso de risco imediato, ligue 192).`;
     const [resultado] = await pool.execute(
@@ -407,7 +401,6 @@ app.post('/api/emergencia/panico', authenticate, roles('paciente'), async (req, 
   } catch (error) { next(error); }
 });
 
-// Listagem dos chamados de pânico para médicos e administradores
 app.get('/api/emergencia/chamados', authenticate, roles('medico', 'administrador'), async (_req, res, next) => {
   try {
     const [rows] = await pool.execute(
@@ -424,7 +417,6 @@ app.get('/api/emergencia/chamados', authenticate, roles('medico', 'administrador
   } catch (error) { next(error); }
 });
 
-// Atualização do status da ambulância / triagem pelo hospital ou administração
 app.patch('/api/emergencia/chamados/:id/status', authenticate, roles('medico', 'administrador'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
@@ -725,6 +717,7 @@ app.get(['/cadastro', '/cadastro.html'], (_req, res) => res.sendFile(path.join(P
 app.get(['/feedback', '/feedback.html'], (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'feedback.html')));
 app.get(['/dados_feedback.html'], (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'dados_feedback.html')));
 app.get(['/unidades', '/unidades.html'], (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'unidades.html')));
+app.get(['/emergencia', '/emergencia.html'], (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'portal.html')));
 app.get('/orientacoes', (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'orientacoes.html')));
 
 app.use(express.static(PUBLIC_DIR, { dotfiles: 'ignore', index: 'index.html', maxAge: 0, etag: true }));
