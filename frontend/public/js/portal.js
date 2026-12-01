@@ -2,21 +2,44 @@
   const root = document.getElementById('app');
   if (!root) return;
   const token = () => localStorage.getItem('pulse_token');
+  const getMedCalendar = () => (typeof window !== 'undefined' && window.PulseMedicationCalendar) || null;
   const roleLabels = { paciente: 'Área do paciente', medico: 'Área profissional', administrador: 'Administração' };
   const destinations = { paciente: '/portal/paciente', medico: '/portal/profissional', administrador: '/portal/administracao' };
   const navs = {
-    paciente: [['⌂', 'Resumo', 'home'], ['＋', 'Aferições', 'metrics'], ['▣', 'Consultas', 'appointments'], ['♡', 'Atendimentos', 'history'], ['♙', 'Meu cadastro', 'profile']],
+    paciente: [
+      ['⌂', 'Resumo', 'home'],
+      ['⚠', 'Emergência', 'emergency'],
+      ['＋', 'Aferições', 'metrics'],
+      ['▣', 'Consultas', 'appointments'],
+      ['▦', 'Medicamentos', 'medications'],
+      ['♡', 'Atendimentos', 'history'],
+      ['♙', 'Meu cadastro', 'profile']
+    ],
     medico: [['▤', 'Fila de atendimento', 'care'], ['♥', 'Aferições', 'metrics']],
     administrador: [['▦', 'Visão geral', 'admin'], ['♙', 'Usuários', 'users'], ['▣', 'Agendamentos', 'appointments'], ['☰', 'Feedbacks', 'feedbacks']]
   };
   const units = [
-    'Hospital Municipal Porphirio Nunes de Azeredo (Bacaxá)',
-    'Hospital Municipal Nossa Senhora de Nazareth (Verde Vale)',
-    'Hospital Estadual dos Lagos (Barreira)'
+    {
+      name: 'Hospital Municipal Porphirio Nunes de Azeredo (Bacaxá)',
+      subtitle: 'Bacaxá · Saquarema/RJ',
+      query: 'Hospital Municipal Porphirio Nunes de Azeredo Bacaxa Saquarema RJ'
+    },
+    {
+      name: 'Hospital Municipal Nossa Senhora de Nazareth (Verde Vale)',
+      subtitle: 'Verde Vale · Saquarema/RJ',
+      query: 'Hospital Municipal Nossa Senhora de Nazareth Verde Vale Saquarema RJ'
+    },
+    {
+      name: 'Hospital Estadual dos Lagos (Barreira)',
+      subtitle: 'Barreira · Saquarema/RJ',
+      query: 'Hospital Estadual dos Lagos Barreira Saquarema RJ'
+    }
   ];
   let user = null;
   let role = null;
   let currentView = 'home';
+  let medSelectedDate = null;
+  let medDraftTimes = [];
 
   async function api(path, options = {}) {
     const headers = {
@@ -118,7 +141,10 @@
   }
   function shell() {
     const items = navs[role] || [];
-    root.innerHTML = `<div class="overlay" id="overlay"></div><div class="layout"><aside class="sidebar" id="sidebar"><a class="brand" href="/"><img src="/assets/logo_pulsevida.webp" alt=""><span><strong>PulseVida</strong><small>Cuidado conectado</small></span></a><div class="nav-label">Sua área</div><nav aria-label="Menu do portal">${items.map(([icon, label, view], index) => `<a class="nav-link ${index === 0 ? 'active' : ''}" href="#${view}" data-view="${view}"><span class="ico" aria-hidden="true">${icon}</span>${label}</a>`).join('')}</nav><div class="side-bottom">Plataforma de acompanhamento em saúde<br>Saquarema · Ambiente acadêmico</div></aside><section class="main"><header class="topbar"><div style="display:flex;align-items:center;gap:11px"><button class="menu-toggle" id="menuToggle" aria-label="Abrir menu" aria-expanded="false">☰</button><span class="crumb">PulseVida / ${esc(roleLabels[role])}</span></div><div class="user-chip"><div class="avatar" id="avatar">${esc((user.nome || 'U').trim().slice(0, 1).toUpperCase())}</div><div><div class="user-name" id="userName">${esc(user.nome || user.usuario)}</div><div class="user-role">${esc(roleLabels[role])}</div></div><button class="logout" id="logout">Sair</button></div></header><main class="content" id="content" tabindex="-1"></main></section></div>`;
+    const sosButton = role === 'paciente'
+      ? `<button type="button" data-go="emergency" style="background:#b91c1c;color:#fff;border:none;border-radius:8px;padding:7px 14px;font-weight:800;font-size:0.85rem;letter-spacing:0.4px;cursor:pointer;">SOS</button>`
+      : '';
+    root.innerHTML = `<div class="overlay" id="overlay"></div><div class="layout"><aside class="sidebar" id="sidebar"><a class="brand" href="/"><img src="/assets/logo_pulsevida.webp" alt=""><span><strong>PulseVida</strong><small>Cuidado conectado</small></span></a><div class="nav-label">Sua área</div><nav aria-label="Menu do portal">${items.map(([icon, label, view], index) => `<a class="nav-link ${index === 0 ? 'active' : ''}" href="#${view}" data-view="${view}"><span class="ico" aria-hidden="true">${icon}</span>${label}</a>`).join('')}</nav><div class="side-bottom">Plataforma de acompanhamento em saúde<br>Saquarema · Ambiente acadêmico</div></aside><section class="main"><header class="topbar"><div style="display:flex;align-items:center;gap:11px"><button class="menu-toggle" id="menuToggle" aria-label="Abrir menu" aria-expanded="false">☰</button><span class="crumb">PulseVida / ${esc(roleLabels[role])}</span></div><div class="user-chip">${sosButton}<div class="avatar" id="avatar">${esc((user.nome || 'U').trim().slice(0, 1).toUpperCase())}</div><div><div class="user-name" id="userName">${esc(user.nome || user.usuario)}</div><div class="user-role">${esc(roleLabels[role])}</div></div><button class="logout" id="logout">Sair</button></div></header><main class="content" id="content" tabindex="-1"></main></section></div>`;
     const sidebar = document.getElementById('sidebar');
     const overlay = document.getElementById('overlay');
     const menu = document.getElementById('menuToggle');
@@ -134,7 +160,72 @@
         return;
       }
       const go = event.target.closest('[data-go]');
-      if (go) { currentView = go.dataset.go; root.querySelectorAll('.nav-link').forEach(link => link.classList.toggle('active', link.dataset.view === currentView)); await renderView(currentView); return; }
+      if (go) {
+        currentView = go.dataset.go;
+        root.querySelectorAll('.nav-link').forEach(link => link.classList.toggle('active', link.dataset.view === currentView));
+        await renderView(currentView);
+        return;
+      }
+
+      const medCalendar = getMedCalendar();
+      if (medCalendar && user && role === 'paciente') {
+        const addTimeBtn = event.target.closest('[data-add-med-time]');
+        if (addTimeBtn) {
+          const timeInput = root.querySelector('#medTimeInput');
+          const normalized = typeof medCalendar.normalizeTime === 'function'
+            ? medCalendar.normalizeTime(timeInput?.value)
+            : (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test((timeInput?.value || '').trim()) ? timeInput.value.trim() : null);
+          if (!normalized) {
+            flash('Informe um horário válido no formato HH:MM.', true);
+            return;
+          }
+          if (!medDraftTimes.includes(normalized)) {
+            medDraftTimes = [...medDraftTimes, normalized].sort();
+          }
+          if (timeInput) timeInput.value = '';
+          await renderView('medications');
+          return;
+        }
+        const removeTimeBtn = event.target.closest('[data-remove-med-time]');
+        if (removeTimeBtn) {
+          const targetTime = removeTimeBtn.dataset.removeMedTime;
+          medDraftTimes = medDraftTimes.filter(t => t !== targetTime);
+          await renderView('medications');
+          return;
+        }
+        const shiftBtn = event.target.closest('[data-med-shift]');
+        if (shiftBtn) {
+          const baseDate = medSelectedDate || todayInSaquarema();
+          medSelectedDate = medCalendar.shiftMonth(baseDate, Number(shiftBtn.dataset.medShift));
+          await renderView('medications');
+          return;
+        }
+        const dayBtn = event.target.closest('[data-med-day]');
+        if (dayBtn) {
+          medSelectedDate = dayBtn.dataset.medDay;
+          await renderView('medications');
+          return;
+        }
+        const toggleDoseBtn = event.target.closest('[data-toggle-dose]');
+        if (toggleDoseBtn) {
+          const targetDate = toggleDoseBtn.dataset.date || medSelectedDate || todayInSaquarema();
+          const snap = medCalendar.readSnapshot(localStorage, user.id);
+          const updated = medCalendar.toggleDose(snap, targetDate, toggleDoseBtn.dataset.medId, toggleDoseBtn.dataset.time);
+          medCalendar.writeSnapshot(localStorage, user.id, updated);
+          await renderView('medications');
+          return;
+        }
+        const removeMedBtn = event.target.closest('[data-remove-med]');
+        if (removeMedBtn) {
+          const snap = medCalendar.readSnapshot(localStorage, user.id);
+          const updated = medCalendar.removeMedication(snap, removeMedBtn.dataset.removeMed);
+          medCalendar.writeSnapshot(localStorage, user.id, updated);
+          flash('Plano de medicamento removido.');
+          await renderView('medications');
+          return;
+        }
+      }
+
       const confirmButton = event.target.closest('[data-appt-status]');
       if (confirmButton) {
         confirmButton.disabled = true;
@@ -197,41 +288,190 @@
     });
   }
 
-  function panicCardHtml() {
+  function emergencyView() {
+    const mapUrl = q => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
     return `
-      <section id="card-emergencia-panico" style="background:#fff5f5;border:2px solid #dc2626;border-radius:14px;padding:20px;margin-bottom:24px;box-shadow:0 6px 18px rgba(220,38,38,0.12);">
-        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;">
-          <div style="flex:1 1 280px;">
-            <span style="display:inline-block;background:#dc2626;color:#fff;font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;letter-spacing:0.5px;margin-bottom:6px;">
-              EMERGÊNCIA MÉDICA · SAQUAREMA
-            </span>
-            <h2 style="margin:0 0 6px 0;color:#7f1d1d;font-size:1.25rem;">
-              Botão de Pânico — Acionamento Imediato
-            </h2>
-            <p style="margin:0;color:#450a0a;font-size:0.92rem;line-height:1.45;">
-              Informe o CPF (11 dígitos): se já estiver cadastrado na rede municipal de Saquarema, registra e aciona a ambulância na hora; se não estiver, remaneja para a triagem.
-            </p>
-          </div>
-          <div style="display:flex;flex-direction:column;align-items:stretch;gap:8px;min-width:240px;">
-            <input
-              type="text"
-              id="panico-cpf-input"
-              value="${esc(user?.cpf || '')}"
-              placeholder="Informe o CPF (11 dígitos)"
-              inputmode="numeric"
-              maxlength="14"
-              style="padding:10px 12px;border:1px solid #fca5a5;border-radius:8px;font-size:0.95rem;background:#fff;"
-            />
+      ${heading('ATENDIMENTO DE URGÊNCIA', 'Precisa de ajuda agora?', 'O acesso funciona sem informar CPF. Se houver uma urgência médica, ligue para o SAMU pelo 192.')}
+      <section style="background:#fef2f2;border:1px solid #fecaca;border-left:5px solid #b91c1c;border-radius:14px;padding:22px;margin-bottom:20px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:18px;">
+        <div style="flex:1 1 320px;">
+          <div style="font-size:0.75rem;font-weight:800;letter-spacing:0.6px;color:#991b1b;margin-bottom:6px;">AÇÃO DIRETA</div>
+          <h2 style="margin:0 0 8px 0;color:#7f1d1d;font-size:1.35rem;">Ligue para o SAMU</h2>
+          <p style="margin:0;color:#450a0a;font-size:0.94rem;line-height:1.5;">
+            O PulseVida não envia alertas nem aciona equipes automaticamente. O botão ao lado abre o aplicativo de telefone do seu dispositivo; confirme a chamada para falar com o serviço de emergência.
+          </p>
+        </div>
+        <a
+          href="tel:192"
+          style="display:inline-flex;align-items:center;justify-content:center;background:#b91c1c;color:#ffffff;text-decoration:none;border-radius:10px;padding:13px 20px;font-weight:700;font-size:0.95rem;white-space:nowrap;"
+        >
+          Ligar para o SAMU · 192
+        </a>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head" style="gap:12px;flex-wrap:wrap;">
+          <h2>Unidades de referência em Saquarema</h2>
+          <a href="/unidades" class="btn secondary small" style="text-decoration:none;">Ver informações</a>
+        </div>
+        <div class="stack">
+          ${units.map(unit => `
+            <article class="record-card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+              <div>
+                <h3 style="margin:0 0 4px 0;">${esc(unit.name)}</h3>
+                <div class="record-meta">${esc(unit.subtitle)} · <a href="${esc(mapUrl(unit.query))}" target="_blank" rel="noopener noreferrer">abrir no mapa</a></div>
+              </div>
+              <button type="button" class="btn secondary small" data-go="appointments">Solicitar consulta</button>
+            </article>
+          `).join('')}
+        </div>
+      </section>
+    `;
+  }
+
+  function medicationsView() {
+    const medCalendar = getMedCalendar();
+    if (!medCalendar) {
+      return `${heading('ORGANIZAÇÃO DO CUIDADO', 'Agenda de medicamentos', 'Planeje horários, consulte as doses do dia e marque o que já foi tomado.')}<section class="panel empty">Inclua <code>/js/medication-calendar.js</code> para usar a agenda local de medicamentos.</section>`;
+    }
+    const today = todayInSaquarema();
+    const selectedDate = medSelectedDate || today;
+    medSelectedDate = selectedDate;
+    const [yearStr, monthStr] = selectedDate.split('-');
+    const year = Number(yearStr);
+    const monthIndex = Number(monthStr) - 1;
+    const rawMonthLabel = new Date(Date.UTC(year, monthIndex, 1)).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const monthLabel = rawMonthLabel.replace(/\b\w/g, ch => ch.toUpperCase());
+
+    const snapshot = medCalendar.readSnapshot(localStorage, user.id);
+    const doses = medCalendar.dosesForDate(snapshot.items, selectedDate, snapshot);
+    const grid = medCalendar.monthGrid(year, monthIndex);
+    const weekDays = ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB', 'DOM'];
+
+    const gridHtml = `
+      <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin-top:14px;">
+        ${weekDays.map(d => `<div style="text-align:center;font-weight:700;font-size:0.75rem;color:#64748b;padding:4px 0;letter-spacing:0.4px;">${d}</div>`).join('')}
+        ${grid.map(cellDate => {
+          if (!cellDate) return '<div style="min-height:46px;"></div>';
+          const dayNum = Number(cellDate.slice(-2));
+          const dayDoses = medCalendar.dosesForDate(snapshot.items, cellDate, snapshot);
+          const isSelected = cellDate === selectedDate;
+          return `
             <button
               type="button"
-              id="btn-panico-emergencia"
-              style="background:#dc2626;color:#ffffff;border:none;border-radius:10px;padding:14px 20px;font-size:1rem;font-weight:800;cursor:pointer;box-shadow:0 4px 12px rgba(220,38,38,0.35);transition:background 0.2s;"
+              data-med-day="${esc(cellDate)}"
+              style="min-height:46px;border-radius:10px;border:${isSelected ? '1.5px solid #0284c7' : '1px solid #e2e8f0'};background:${isSelected ? '#e0f2fe' : '#ffffff'};color:#0f172a;padding:6px;text-align:center;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"
             >
-              🚨 ACIONAR EMERGÊNCIA
+              <strong style="font-size:0.9rem;color:#0f172a;">${dayNum}</strong>
+              <span style="font-size:0.68rem;color:#0369a1;font-weight:700;line-height:1;">${dayDoses.length ? `${dayDoses.length}x` : ''}</span>
             </button>
+          `;
+        }).join('')}
+      </div>
+    `;
+
+    const chipsHtml = medDraftTimes.length
+      ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${medDraftTimes.map(t => `<span class="badge" style="display:inline-flex;align-items:center;gap:6px;">${esc(t)} <button type="button" data-remove-med-time="${esc(t)}" aria-label="Remover horário ${esc(t)}" style="background:none;border:none;color:inherit;font-weight:700;cursor:pointer;padding:0;">×</button></span>`).join('')}</div>`
+      : '<div class="help" style="margin-top:6px;">Adicione pelo menos um horário.</div>';
+
+    return `
+      ${heading('ORGANIZAÇÃO DO CUIDADO', 'Agenda de medicamentos', 'Planeje horários, consulte as doses do dia e marque o que já foi tomado.')}
+      <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:14px 18px;margin-bottom:20px;color:#451a03;font-size:0.9rem;line-height:1.45;">
+        <strong>Somente organização — não é orientação médica</strong><br>
+        Cadastre apenas o que já foi orientado pelo profissional. Os dados ficam neste navegador, não sincronizam e não são criptografados com o aplicativo. Não há notificações com o app fechado; use somente dados fictícios.
+      </div>
+
+      <div class="grid content-grid" style="align-items:start;">
+        <section class="panel" style="margin-bottom:0;">
+          <div class="panel-head">
+            <h2>Adicionar medicamento</h2>
           </div>
+          <form id="medForm" class="stack" style="gap:14px;">
+            <div class="field">
+              <label for="medName">Nome do medicamento</label>
+              <input id="medName" maxlength="100" placeholder="Nome conforme a prescrição" required>
+            </div>
+            <div class="field">
+              <label for="medDose">Dose indicada na prescrição</label>
+              <input id="medDose" maxlength="100" placeholder="Conforme a receita">
+            </div>
+            <div class="field">
+              <label for="medTimeInput">Horários</label>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input id="medTimeInput" type="time" style="flex:1;">
+                <button type="button" class="btn secondary small" data-add-med-time="1" style="white-space:nowrap;">Adicionar horário</button>
+              </div>
+              ${chipsHtml}
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;">
+              <div class="field">
+                <label for="medStartDate">Início do plano</label>
+                <input type="date" id="medStartDate" value="${esc(today)}" required>
+              </div>
+              <div class="field">
+                <label for="medEndDate">Fim do plano (opcional)</label>
+                <input type="date" id="medEndDate">
+              </div>
+            </div>
+            <div class="field">
+              <label for="medNotes">Observação (opcional)</label>
+              <textarea id="medNotes" rows="3" maxlength="400" placeholder="Anotação pessoal, sem substituir a prescrição" style="resize:vertical;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font:inherit;"></textarea>
+            </div>
+            <div class="form-actions" style="justify-content:flex-start;">
+              <button class="btn" type="submit">Adicionar à agenda</button>
+            </div>
+          </form>
+        </section>
+
+        <div class="stack" style="gap:18px;">
+          <aside class="panel" style="margin-bottom:0;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+              <button type="button" class="btn secondary small" data-med-shift="-1" aria-label="Mês anterior">&lt;</button>
+              <h2 style="margin:0;font-size:1.05rem;">${esc(monthLabel)}</h2>
+              <button type="button" class="btn secondary small" data-med-shift="1" aria-label="Próximo mês">&gt;</button>
+            </div>
+            ${gridHtml}
+          </aside>
+
+          <section class="panel" style="margin-bottom:0;">
+            <div class="panel-head" style="gap:10px;flex-wrap:wrap;">
+              <h2>Agenda do dia</h2>
+              <input type="date" id="medDayPicker" value="${esc(selectedDate)}" style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit;">
+            </div>
+            ${doses.length ? `<div class="stack">${doses.map(dose => `
+              <article class="record-card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                <div>
+                  <h3>${esc(dose.time)} · ${esc(dose.medication.name)}</h3>
+                  <div class="record-meta">${esc(dose.medication.dose || 'Conforme a receita')}${dose.medication.notes ? ` · ${esc(dose.medication.notes)}` : ''}</div>
+                </div>
+                <button
+                  type="button"
+                  class="btn ${dose.taken ? 'secondary' : ''} small"
+                  data-toggle-dose="1"
+                  data-date="${esc(selectedDate)}"
+                  data-med-id="${esc(dose.medication.id)}"
+                  data-time="${esc(dose.time)}"
+                >${dose.taken ? 'Tomada ✓' : 'Marcar dose'}</button>
+              </article>
+            `).join('')}</div>` : '<div class="empty">Nenhuma dose programada para esta data. Escolha outro dia ou cadastre um plano.</div>'}
+          </section>
         </div>
-        <div id="panico-resposta-servidor" style="display:none;margin-top:16px;padding:14px 16px;border-radius:10px;font-size:0.95rem;line-height:1.5;"></div>
+      </div>
+
+      <section class="panel" style="margin-top:20px;">
+        <div class="panel-head">
+          <h2>Meus planos</h2>
+          <span class="badge">${snapshot.items.length}</span>
+        </div>
+        ${snapshot.items.length ? `<div class="table-wrap"><table><thead><tr><th>Medicamento</th><th>Dose</th><th>Horários</th><th>Período</th><th>Observação</th><th>Ação</th></tr></thead><tbody>${snapshot.items.map(med => `
+          <tr>
+            <td><strong>${esc(med.name)}</strong></td>
+            <td>${esc(med.dose || '—')}</td>
+            <td>${esc((med.times || []).join(', ') || '—')}</td>
+            <td>${esc(med.startDate || '—')}${med.endDate ? ` até ${esc(med.endDate)}` : ' (sem término)'}</td>
+            <td>${esc(med.notes || '—')}</td>
+            <td><button type="button" class="btn danger small" data-remove-med="${esc(med.id)}">Remover</button></td>
+          </tr>
+        `).join('')}</tbody></table></div>` : '<div class="empty">Sua agenda está vazia. Cadastre horários já orientados por um profissional de saúde.</div>'}
       </section>
     `;
   }
@@ -244,7 +484,7 @@
     const highlight = last
       ? `<div class="risk"><h2>Última aferição registrada: ${esc(last.pressao || '—')}</h2><p>${date(last.registrado_em, true)} · ${esc(last.batimento || '—')} bpm · Você informou: ${esc(last.status || '—')}. O sistema não interpreta nem diagnostica seus resultados.</p><button class="btn" data-go="metrics">Ver aferições</button></div>`
       : `<div class="risk"><h2>Comece seu acompanhamento</h2><p>Registre uma aferição para organizar seu histórico. Em caso de sintomas graves, procure atendimento de urgência.</p><button class="btn" data-go="metrics">Registrar aferição</button></div>`;
-    return `${intro}${panicCardHtml()}${highlight}<div class="grid stat-grid">${statCard('♥', 'Última pressão', last?.pressao || '—', last ? date(last.registrado_em) : 'Registre sua primeira aferição')}${statCard('↗', 'Frequência cardíaca', last?.batimento ? `${last.batimento} bpm` : '—', 'Informada na última aferição')}${statCard('▣', 'Consultas em andamento', pending, 'Solicitações ligadas à sua conta')}${statCard('＋', 'Aferições registradas', metrics.length, 'Histórico pessoal')}</div><div class="grid content-grid"><section><div class="panel"><div class="panel-head"><h2>Aferições recentes</h2><button class="btn secondary small" data-go="metrics">Ver histórico</button></div>${metricTable(metrics.slice(0, 5))}</div><div class="panel"><div class="panel-head"><h2>Minhas consultas</h2><button class="btn secondary small" data-go="appointments">Solicitar horário</button></div>${appointmentTable(appointments.slice(0, 4), 'patient')}</div></section><aside><div class="panel"><h2>Informação importante</h2><div class="notice-list">Os registros servem para acompanhamento e devem ser discutidos com a equipe de saúde. O PulseVida não realiza diagnóstico nem substitui atendimento médico.</div><p class="help">Se tiver dor no peito, falta de ar intensa, desmaio ou sintomas graves, procure um serviço de emergência.</p></div><div class="panel"><h2>Atendimentos recentes</h2>${encounters.length ? `<div class="stack">${encounters.slice(0, 3).map(item => `<article class="record-card"><h3>${date(item.criado_em)} · ${esc(item.profissional || 'Equipe de saúde')}</h3><div class="record-meta">${item.pressao ? `Pressão registrada: ${esc(item.pressao)}` : 'Acompanhamento'}</div><p>${esc(item.observacoes || 'Sem observações adicionais.')}</p></article>`).join('')}</div>` : '<div class="empty">Seus atendimentos aparecerão aqui.</div>'}</div></aside></div>`;
+    return `${intro}${highlight}<div class="grid stat-grid">${statCard('♥', 'Última pressão', last?.pressao || '—', last ? date(last.registrado_em) : 'Registre sua primeira aferição')}${statCard('↗', 'Frequência cardíaca', last?.batimento ? `${last.batimento} bpm` : '—', 'Informada na última aferição')}${statCard('▣', 'Consultas em andamento', pending, 'Solicitações ligadas à sua conta')}${statCard('＋', 'Aferições registradas', metrics.length, 'Histórico pessoal')}</div><div class="grid content-grid"><section><div class="panel"><div class="panel-head"><h2>Aferições recentes</h2><button class="btn secondary small" data-go="metrics">Ver histórico</button></div>${metricTable(metrics.slice(0, 5))}</div><div class="panel"><div class="panel-head"><h2>Minhas consultas</h2><button class="btn secondary small" data-go="appointments">Solicitar horário</button></div>${appointmentTable(appointments.slice(0, 4), 'patient')}</div></section><aside><div class="panel"><h2>Informação importante</h2><div class="notice-list">Os registros servem para acompanhamento e devem ser discutidos com a equipe de saúde. O PulseVida não realiza diagnóstico nem substitui atendimento médico.</div><p class="help">Se tiver dor no peito, falta de ar intensa, desmaio ou sintomas graves, procure um serviço de emergência.</p></div><div class="panel"><h2>Atendimentos recentes</h2>${encounters.length ? `<div class="stack">${encounters.slice(0, 3).map(item => `<article class="record-card"><h3>${date(item.criado_em)} · ${esc(item.profissional || 'Equipe de saúde')}</h3><div class="record-meta">${item.pressao ? `Pressão registrada: ${esc(item.pressao)}` : 'Acompanhamento'}</div><p>${esc(item.observacoes || 'Sem observações adicionais.')}</p></article>`).join('')}</div>` : '<div class="empty">Seus atendimentos aparecerão aqui.</div>'}</div></aside></div>`;
   }
 
   async function metricsView(staff = false) {
@@ -255,7 +495,7 @@
 
   async function appointmentsView() {
     const rows = await api('/agendamentos');
-    return `${heading('CUIDADO PLANEJADO', 'Consultas e agendamentos', 'Solicite um horário e acompanhe o status atualizado pela equipe de saúde.')}<section class="panel"><div class="panel-head"><h2>Solicitar consulta</h2></div><form id="appointmentForm" class="form-grid"><div class="field"><label for="especialidade">Especialidade ou motivo</label><input id="especialidade" maxlength="100" placeholder="Ex.: clínica geral" required></div><div class="field"><label for="medico">Profissional desejado (opcional)</label><input id="medico" maxlength="120" placeholder="Nome, se houver preferência"></div><div class="field"><label for="data">Data desejada</label><input type="date" id="data" min="${todayInSaquarema()}" required></div><div class="field"><label for="horario">Horário desejado</label><input type="time" id="horario" required></div><div class="field full"><label for="hospital">Unidade de saúde</label><select id="hospital" required><option value="">Selecione uma unidade</option>${units.map(unit => `<option value="${esc(unit)}">${esc(unit)}</option>`).join('')}</select></div><div class="form-actions"><button class="btn" type="submit">Enviar solicitação</button></div></form><div class="notice">O pedido não confirma uma consulta. Aguarde a confirmação da unidade pelo próprio PulseVida.</div></section><section class="panel"><div class="panel-head"><h2>Minhas solicitações</h2><span class="badge">${rows.length}</span></div>${appointmentTable(rows, 'patient')}</section>`;
+    return `${heading('CUIDADO PLANEJADO', 'Consultas e agendamentos', 'Solicite um horário e acompanhe o status atualizado pela equipe de saúde.')}<section class="panel"><div class="panel-head"><h2>Solicitar consulta</h2></div><form id="appointmentForm" class="form-grid"><div class="field"><label for="especialidade">Especialidade ou motivo</label><input id="especialidade" maxlength="100" placeholder="Ex.: clínica geral" required></div><div class="field"><label for="medico">Profissional desejado (opcional)</label><input id="medico" maxlength="120" placeholder="Nome, se houver preferência"></div><div class="field"><label for="data">Data desejada</label><input type="date" id="data" min="${todayInSaquarema()}" required></div><div class="field"><label for="horario">Horário desejado</label><input type="time" id="horario" required></div><div class="field full"><label for="hospital">Unidade de saúde</label><select id="hospital" required><option value="">Selecione uma unidade</option>${units.map(unit => `<option value="${esc(unit.name)}">${esc(unit.name)}</option>`).join('')}</select></div><div class="form-actions"><button class="btn" type="submit">Enviar solicitação</button></div></form><div class="notice">O pedido não confirma uma consulta. Aguarde a confirmação da unidade pelo próprio PulseVida.</div></section><section class="panel"><div class="panel-head"><h2>Minhas solicitações</h2><span class="badge">${rows.length}</span></div>${appointmentTable(rows, 'patient')}</section>`;
   }
 
   async function historyView() {
@@ -307,100 +547,61 @@
     return `${heading('MELHORIA CONTÍNUA', 'Feedbacks do projeto', 'Opiniões registradas na pesquisa de satisfação.')}${rows.length ? `<div class="stack">${rows.map(item => `<article class="panel"><div class="panel-head"><h2>${esc(item.nome || 'Anônimo')}</h2><span class="record-meta">${date(item.criado_em, true)}</span></div><h3>Pontos positivos</h3><p>${esc(item.positivo)}</p><h3>Dificuldades</h3><p>${esc(item.negativo)}</p>${item.sugestoes ? `<h3>Sugestões</h3><p>${esc(item.sugestoes)}</p>` : ''}</article>`).join('')}</div>` : '<section class="panel empty">Ainda não há feedbacks registrados. <a href="/feedback">Abrir a pesquisa pública</a></section>'}`;
   }
 
-  function bindPanicButton(content) {
-    const btnPanico = content.querySelector('#btn-panico-emergencia');
-    const inputCpf = content.querySelector('#panico-cpf-input');
-    const boxResposta = content.querySelector('#panico-resposta-servidor');
-    if (!btnPanico) return;
+  function bindForms() {
+    const content = document.getElementById('content');
+    const medCalendar = getMedCalendar();
 
-    const obterLocalizacao = () =>
-      new Promise(resolve => {
-        if (!navigator.geolocation) return resolve({ latitude: null, longitude: null });
-        navigator.geolocation.getCurrentPosition(
-          pos => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
-          () => resolve({ latitude: null, longitude: null }),
-          { enableHighAccuracy: true, timeout: 4000 }
-        );
-      });
+    const dayPicker = content.querySelector('#medDayPicker');
+    if (dayPicker) dayPicker.addEventListener('change', async () => {
+      if (dayPicker.value) {
+        medSelectedDate = dayPicker.value;
+        await renderView('medications');
+      }
+    });
 
-    btnPanico.addEventListener('click', async () => {
-      const cpfDigitado = inputCpf ? inputCpf.value.replace(/\D/g, '').slice(0, 11) : '';
-      if (cpfDigitado.length !== 11) {
-        boxResposta.style.display = 'block';
-        boxResposta.style.background = '#fef2f2';
-        boxResposta.style.border = '1px solid #ef4444';
-        boxResposta.style.color = '#991b1b';
-        boxResposta.innerHTML = '<strong>Aviso:</strong> Informe o CPF com 11 dígitos antes de acionar o botão.';
-        flash('Informe o CPF com 11 dígitos.', true);
+    const medForm = content.querySelector('#medForm');
+    if (medForm && medCalendar && user) medForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      const name = content.querySelector('#medName').value.trim();
+      const dose = content.querySelector('#medDose').value.trim() || 'Conforme a receita';
+      const pendingTimeInput = content.querySelector('#medTimeInput')?.value;
+      const pendingNormalized = pendingTimeInput && typeof medCalendar.normalizeTime === 'function'
+        ? medCalendar.normalizeTime(pendingTimeInput)
+        : null;
+      const times = [...new Set([...medDraftTimes, ...(pendingNormalized ? [pendingNormalized] : [])])].sort();
+      const startDate = content.querySelector('#medStartDate').value;
+      const endDate = content.querySelector('#medEndDate').value;
+      const notes = content.querySelector('#medNotes')?.value.trim() || '';
+
+      if (!name || !times.length) {
+        flash('Informe o nome do medicamento e adicione pelo menos um horário.', true);
+        return;
+      }
+      if (endDate && startDate && endDate < startDate) {
+        flash('A data de fim do plano não pode ser anterior ao início.', true);
         return;
       }
 
-      const confirmar = window.confirm(
-        `ATENÇÃO: Verificar CPF ${cpfDigitado} na rede municipal de Saquarema e registrar emergência?\n\nDeseja confirmar o envio agora?`
-      );
-      if (!confirmar) return;
-
-      btnPanico.disabled = true;
-      const textoOriginal = btnPanico.textContent;
-      btnPanico.textContent = '⏳ Verificando rede municipal...';
-
-      try {
-        const coords = await obterLocalizacao();
-        const dados = await api('/emergencia/panico', {
-          method: 'POST',
-          body: {
-            cpf: cpfInformadoOrDigitado(cpfDigitado),
-            latitude: coords.latitude,
-            longitude: coords.longitude
-          }
-        });
-
-        boxResposta.style.display = 'block';
-        if (dados.cadastrado) {
-          boxResposta.style.background = '#ecfdf5';
-          boxResposta.style.border = '2px solid #059669';
-          boxResposta.style.color = '#064e3b';
-          boxResposta.innerHTML = `
-            <strong>✅ ${esc(dados.mensagem)}</strong><br>
-            <span><strong>CPF:</strong> ${esc(dados.cpf || cpfDigitado)}</span><br>
-            <span><strong>Unidade acionada:</strong> ${esc(dados.unidade)}</span><br>
-            <span><strong>UBS de referência:</strong> ${esc(dados.ubsReferencia || 'Rede Municipal')}</span><br>
-            <span><strong>Protocolo do chamado:</strong> #${Number(dados.chamadoId)} (${esc(dados.status)})</span>
-          `;
-          flash('Cadastrado na rede municipal: ambulância acionada!');
-        } else {
-          boxResposta.style.background = '#fffbeb';
-          boxResposta.style.border = '2px solid #d97706';
-          boxResposta.style.color = '#78350f';
-          boxResposta.innerHTML = `
-            <strong>⚠️ ${esc(dados.mensagem)}</strong><br>
-            <span><strong>CPF:</strong> ${esc(dados.cpf || cpfDigitado)}</span><br>
-            <span><strong>Destino:</strong> ${esc(dados.unidade || 'Triagem')}</span><br>
-            <span><strong>Protocolo de triagem:</strong> #${Number(dados.chamadoId)} (${esc(dados.status)}) · Emergência Nacional: <strong>${esc(dados.emergenciaNacional || '192')}</strong></span>
-          `;
-          flash('Não cadastrado na rede municipal: remanejado para triagem.');
-        }
-      } catch (erro) {
-        boxResposta.style.display = 'block';
-        boxResposta.style.background = '#fef2f2';
-        boxResposta.style.border = '1px solid #ef4444';
-        boxResposta.style.color = '#991b1b';
-        boxResposta.innerHTML = `<strong>Aviso:</strong> ${esc(erro.message)}`;
-        flash(erro.message, true);
-      } finally {
-        btnPanico.disabled = false;
-        btnPanico.textContent = textoOriginal;
-      }
+      const snap = medCalendar.readSnapshot(localStorage, user.id);
+      const updated = typeof medCalendar.addMedication === 'function'
+        ? medCalendar.addMedication(snap, { name, dose, times, startDate, endDate, notes })
+        : {
+            ...snap,
+            items: [...(snap.items || []), {
+              id: `med_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              name,
+              dose,
+              times,
+              startDate,
+              endDate,
+              notes
+            }]
+          };
+      medCalendar.writeSnapshot(localStorage, user.id, updated);
+      medDraftTimes = [];
+      flash('Medicamento adicionado à agenda.');
+      await renderView('medications');
     });
-  }
-
-  function cpfInformadoOrDigitado(cpf) {
-    return cpf;
-  }
-
-  function bindForms() {
-    const content = document.getElementById('content');
-    bindPanicButton(content);
 
     const metricForm = content.querySelector('#metricForm');
     if (metricForm) metricForm.addEventListener('submit', async event => {
@@ -476,7 +677,9 @@
     try {
       if (role === 'paciente') {
         if (view === 'home') content.innerHTML = await patientHome();
+        else if (view === 'emergency') content.innerHTML = emergencyView();
         else if (view === 'metrics') content.innerHTML = await metricsView();
+        else if (view === 'medications') content.innerHTML = medicationsView();
         else if (view === 'appointments') content.innerHTML = await appointmentsView();
         else if (view === 'history') content.innerHTML = await historyView();
         else if (view === 'profile') content.innerHTML = await profileView();
